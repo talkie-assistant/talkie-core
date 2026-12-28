@@ -8,8 +8,7 @@ on:
 
 concurrency:
   group: build-publish-${{ github.ref }}
-  cancel-in-progress: true
-
+  cancel-in-progress: false
 env:
   REGISTRY: ghcr.io
   CORE_IMAGE: ghcr.io/talkie-assistant/talkie-core
