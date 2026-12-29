@@ -49,14 +49,9 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install pipenv and cache venv
-        if: matrix.language == 'python'
-        uses: actions/cache@v4
-        with:
-          path: ~/.local/share/virtualenvs
-          key: pipenv-${{ runner.os }}-${{ hashFiles('**/Pipfile.lock') }}
-          restore-keys: |
-            pipenv-${{ runner.os }}-
+      # No actions/cache step: cloning that action repo from GitHub stalls
+      # this runner for 6-9+ min per job, dwarfing the venv-cache saving.
+      # pipenv install below still runs; scanning is unchanged.
 
       - name: Install Python dependencies
         if: matrix.language == 'python'
