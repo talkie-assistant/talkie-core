@@ -1,4 +1,16 @@
-# CodeQL Advanced: security-extended queries, pipenv/JS setup, caching, concurrency.
+# CodeQL: security-extended queries for Python and JavaScript/TypeScript.
+#
+# Why the CodeQL CLI directly, not github/codeql-action: the action's first
+# network call is GET ${GITHUB_API_URL}/meta (to tell GHES from dotcom).
+# Gitea has no /meta route, so init dies with "404 page not found" before any
+# analysis on this runner (verified run 25194; v4 also declares node24,
+# which the ubuntu-k3s act runner v0.2.11 rejects outright - max node20).
+# The CLI is the same engine the action wraps: same security-extended
+# suites, same languages, build-mode none. Gitea has no code-scanning
+# endpoint to upload SARIF to, so results are gated in-job instead: any
+# SARIF result at level error/warning fails the job (the action's upload
+# path never gated on findings, so this is not weaker), and the SARIF file
+# is kept as a build artifact. Bump CODEQL_VERSION deliberately.
 name: "CodeQL Advanced"
 
 on:
@@ -12,32 +24,31 @@ on:
 concurrency:
   group: codeql-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CODEQL_VERSION: '2.27.7'
+
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
-    runs-on: ${{ (matrix.language == 'swift' && 'macos-latest') || 'ubuntu-latest' }}
-    # 90 (was 45): act-runner action-repo clones from GitHub are slow here
-    # (codeql-action clone alone exceeded 25 min); 45 timed out pre-step.
-    timeout-minutes: 90
+    runs-on: ubuntu-latest
+    # Bundle download + database create/analyze; action-repo clones from
+    # GitHub are slow on this runner, so keep generous headroom.
+    timeout-minutes: 60
 
     permissions:
-      security-events: write
-      packages: read
-      actions: read
       contents: read
 
     strategy:
       fail-fast: false
-      # Serialize matrix jobs: both clone github/codeql-action into the same
-      # act cache dir on the runner; concurrent clones stall each other.
-      # Serialized, the second job reuses the cached clone.
-      max-parallel: 1
       matrix:
         include:
           - language: javascript-typescript
-            build-mode: none
+            bundle: javascript
+            pack: javascript
           - language: python
-            build-mode: none
+            bundle: python
+            pack: python
 
     steps:
       - name: Checkout repository
@@ -52,7 +63,6 @@ jobs:
       # No actions/cache step: cloning that action repo from GitHub stalls
       # this runner for 6-9+ min per job, dwarfing the venv-cache saving.
       # pipenv install below still runs; scanning is unchanged.
-
       - name: Install Python dependencies
         if: matrix.language == 'python'
         run: |
@@ -67,27 +77,76 @@ jobs:
         with:
           node-version: '20'
 
-      # Pinned to v3: v4 declares runs.using node24, but the Gitea act runner
-      # (ubuntu-k3s v0.2.11) supports at most node20 and rejects v4 outright.
-      # Bump back to v4+ once the runner supports node24. Same
-      # security-extended queries/languages; scanning is not weakened.
-      - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
-        with:
-          languages: ${{ matrix.language }}
-          build-mode: ${{ matrix.build-mode }}
-          queries: security-extended
-
-      - name: Run manual build steps (Python)
-        if: matrix.language == 'python' && matrix.build-mode == 'manual'
-        run: pipenv install --dev
-
-      - name: Run manual build steps (JavaScript/TypeScript)
-        if: matrix.language == 'javascript-typescript' && matrix.build-mode == 'manual'
+      - name: Download CodeQL bundle (${{ matrix.bundle }})
         run: |
-          if [ -f package.json ]; then npm ci; else echo 'No package.json, skip'; fi
+          set -euo pipefail
+          url="https://github.com/github/codeql-action/releases/download/codeql-bundle-v${CODEQL_VERSION}/codeql-bundle-${{ matrix.bundle }}-linux64.tar.zst"
+          curl -fL --retry 3 -o "$RUNNER_TEMP/codeql.tar.zst" "$url"
+          mkdir -p "$RUNNER_TEMP/codeql-bundle"
+          if command -v zstd >/dev/null 2>&1; then
+            tar --zstd -xf "$RUNNER_TEMP/codeql.tar.zst" -C "$RUNNER_TEMP/codeql-bundle"
+          else
+            pip install --quiet zstandard
+            python3 - "$RUNNER_TEMP/codeql.tar.zst" "$RUNNER_TEMP/codeql-bundle" <<'PY'
+          import sys, tarfile, zstandard
+          with open(sys.argv[1], 'rb') as fh:
+              reader = zstandard.ZstdDecompressor().stream_reader(fh)
+              with tarfile.open(fileobj=reader, mode='r|') as tar:
+                  tar.extractall(sys.argv[2])
+          PY
+          fi
+          "$RUNNER_TEMP/codeql-bundle/codeql/codeql" version
 
-      - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v3
+      - name: Create CodeQL database (${{ matrix.language }})
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/codeql-bundle/codeql/codeql" database create \
+            "$RUNNER_TEMP/codeql-db" \
+            --language="${{ matrix.language }}" \
+            --source-root=. \
+            --overwrite
+
+      - name: Analyze (security-extended)
+        run: |
+          set -euo pipefail
+          mkdir -p sarif-results
+          "$RUNNER_TEMP/codeql-bundle/codeql/codeql" database analyze \
+            "$RUNNER_TEMP/codeql-db" \
+            "codeql/${{ matrix.pack }}-queries:codeql-suites/${{ matrix.pack }}-security-extended.qls" \
+            --format=sarif-latest \
+            --output="sarif-results/${{ matrix.language }}.sarif"
+
+      - name: Gate on SARIF findings (error/warning fail)
+        run: |
+          python3 - "sarif-results/${{ matrix.language }}.sarif" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as fh:
+              sarif = json.load(fh)
+          gated = 0
+          total = 0
+          for run in sarif.get('runs', []):
+              rules = {r['id']: r for r in run.get('tool', {}).get('driver', {}).get('rules', [])}
+              for res in run.get('results', []):
+                  total += 1
+                  rule = rules.get(res.get('ruleId'), {})
+                  level = res.get('level') or rule.get('defaultConfiguration', {}).get('level', 'warning')
+                  loc = ''
+                  try:
+                      phys = res['locations'][0]['physicalLocation']
+                      loc = f"{phys['artifactLocation']['uri']}:{phys['region']['startLine']}"
+                  except Exception:
+                      pass
+                  print(f"{level}: {res.get('ruleId')} {loc} {res.get('message', {}).get('text', '')}")
+                  if level in ('error', 'warning'):
+                      gated += 1
+          print(f"CodeQL: {total} result(s), {gated} at error/warning level")
+          sys.exit(1 if gated else 0)
+          PY
+
+      - name: Upload SARIF artifact
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          category: "/language:${{ matrix.language }}"
+          name: codeql-sarif-${{ matrix.language }}
+          path: sarif-results/
+          if-no-files-found: ignore
