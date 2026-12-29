@@ -817,7 +817,13 @@
                 window.speechSynthesis.speak(u);
               }
             } else if (msg.type === 'open_url' && msg.url) {
-              window.open(msg.url, '_blank', 'noopener,noreferrer');
+              // Only open http(s) URLs; never javascript:/data: etc. from the socket.
+              try {
+                const target = new URL(msg.url, window.location.href);
+                if (target.protocol === 'http:' || target.protocol === 'https:') {
+                  window.open(target.href, '_blank', 'noopener,noreferrer');
+                }
+              } catch (e) {}
             } else if (msg.type === 'error') { elResponse.textContent = msg.message || ''; elResponse.classList.add('error'); }
             else if (msg.type === 'volume') elVolume.style.width = (Math.min(1, Math.max(0, msg.value)) * 100) + '%';
             else if (msg.type === 'debug') {
