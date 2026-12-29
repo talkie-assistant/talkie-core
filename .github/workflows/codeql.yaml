@@ -66,8 +66,12 @@ jobs:
         with:
           node-version: '20'
 
+      # Pinned to v3: v4 declares runs.using node24, but the Gitea act runner
+      # (ubuntu-k3s v0.2.11) supports at most node20 and rejects v4 outright.
+      # Bump back to v4+ once the runner supports node24. Same
+      # security-extended queries/languages; scanning is not weakened.
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v4
+        uses: github/codeql-action/init@v3
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
@@ -83,6 +87,6 @@ jobs:
           if [ -f package.json ]; then npm ci; else echo 'No package.json, skip'; fi
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v4
+        uses: github/codeql-action/analyze@v3
         with:
           category: "/language:${{ matrix.language }}"
