@@ -16,7 +16,9 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     runs-on: ${{ (matrix.language == 'swift' && 'macos-latest') || 'ubuntu-latest' }}
-    timeout-minutes: 45
+    # 90 (was 45): act-runner action-repo clones from GitHub are slow here
+    # (codeql-action clone alone exceeded 25 min); 45 timed out pre-step.
+    timeout-minutes: 90
 
     permissions:
       security-events: write
@@ -26,6 +28,10 @@ jobs:
 
     strategy:
       fail-fast: false
+      # Serialize matrix jobs: both clone github/codeql-action into the same
+      # act cache dir on the runner; concurrent clones stall each other.
+      # Serialized, the second job reuses the cached clone.
+      max-parallel: 1
       matrix:
         include:
           - language: javascript-typescript
