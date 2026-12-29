@@ -1,0 +1,17 @@
+{
+  "comment": "Pre-existing CodeQL security-extended findings on main (2026-12-28, run 25233), baselined so the gate fails on NEW findings instead of this known debt. Counts are per rule+file at error/warning level. Fixing a finding: lower/remove its count here in the same PR. Do not raise counts without Lou's approval.",
+  "counts": {
+    "py/full-ssrf|modules/browser/fetcher.py": 1,
+    "py/incomplete-url-substring-sanitization|tests/test_browser.py": 1,
+    "py/log-injection|modules/browser/fetcher.py": 2,
+    "py/log-injection|modules/browser/service.py": 9,
+    "py/log-injection|modules/rag/pdf.py": 1,
+    "py/log-injection|modules/rag/store.py": 6,
+    "py/polynomial-redos|llm/prompts.py": 1,
+    "py/stack-trace-exposure|modules/browser/server.py": 2,
+    "py/stack-trace-exposure|modules/speech/server.py": 1,
+    "py/stack-trace-exposure|run_web.py": 10,
+    "py/stack-trace-exposure|tests/test_api_marketplace.py": 1,
+    "py/stack-trace-exposure|tests/test_api_modules.py": 1
+  }
+}

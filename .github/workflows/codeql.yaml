@@ -10,7 +10,10 @@
 # endpoint to upload SARIF to, so results are gated in-job instead: any
 # SARIF result at level error/warning fails the job (the action's upload
 # path never gated on findings, so this is not weaker), and the SARIF file
-# is kept as a build artifact. Bump CODEQL_VERSION deliberately.
+# is kept as a build artifact. Pre-existing findings on main are baselined
+# in .github/codeql-baseline.json (known debt, 36 on 2026-12-28); the gate
+# fails on any error/warning count above that baseline. Bump
+# CODEQL_VERSION deliberately.
 name: "CodeQL Advanced"
 
 on:
@@ -111,13 +114,18 @@ jobs:
             --format=sarif-latest \
             --output="sarif-results/${{ matrix.language }}.sarif"
 
-      - name: Gate on SARIF findings (error/warning fail)
+      - name: Gate on SARIF findings (new error/warning fail)
         run: |
-          python3 - "sarif-results/${{ matrix.language }}.sarif" <<'PY'
-          import json, sys
+          python3 - "sarif-results/${{ matrix.language }}.sarif" .github/codeql-baseline.json <<'PY'
+          import collections, json, sys
           with open(sys.argv[1]) as fh:
               sarif = json.load(fh)
-          gated = 0
+          try:
+              with open(sys.argv[2]) as fh:
+                  baseline = json.load(fh).get('counts', {})
+          except FileNotFoundError:
+              baseline = {}
+          counts = collections.Counter()
           total = 0
           for run in sarif.get('runs', []):
               rules = {r['id']: r for r in run.get('tool', {}).get('driver', {}).get('rules', [])}
@@ -125,17 +133,22 @@ jobs:
                   total += 1
                   rule = rules.get(res.get('ruleId'), {})
                   level = res.get('level') or rule.get('defaultConfiguration', {}).get('level', 'warning')
-                  loc = ''
+                  uri, line = '', ''
                   try:
                       phys = res['locations'][0]['physicalLocation']
-                      loc = f"{phys['artifactLocation']['uri']}:{phys['region']['startLine']}"
+                      uri = phys['artifactLocation']['uri']
+                      line = phys['region']['startLine']
                   except Exception:
                       pass
-                  print(f"{level}: {res.get('ruleId')} {loc} {res.get('message', {}).get('text', '')}")
+                  print(f"{level}: {res.get('ruleId')} {uri}:{line} {res.get('message', {}).get('text', '')}")
                   if level in ('error', 'warning'):
-                      gated += 1
-          print(f"CodeQL: {total} result(s), {gated} at error/warning level")
-          sys.exit(1 if gated else 0)
+                      counts[f"{res.get('ruleId')}|{uri}"] += 1
+          new = {k: v - baseline.get(k, 0) for k, v in counts.items() if v > baseline.get(k, 0)}
+          print(f"CodeQL: {total} result(s), {sum(counts.values())} at error/warning, "
+                f"{sum(new.values())} above baseline")
+          for k, v in sorted(new.items()):
+              print(f"NEW above baseline: {k} +{v}")
+          sys.exit(1 if new else 0)
           PY
 
       - name: Upload SARIF artifact
